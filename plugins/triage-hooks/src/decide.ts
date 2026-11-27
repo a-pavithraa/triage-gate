@@ -3,6 +3,7 @@ import { changeOf, fingerprintOf, withUsers } from '../../triage-gate/hooks/chan
 import { commitIn } from '../../triage-gate/hooks/shell'
 import { verdictOf } from '../../triage-gate/hooks/verdict'
 import type { Subject, Verdict } from '../../triage-gate/types'
+import { SELF_APPROVAL, recordHold } from './approval'
 import { nodeGit, readText } from './git'
 
 export type Payload = { tool_name?: string; tool_input?: { command?: unknown }; cwd?: string }
@@ -14,6 +15,9 @@ export type Decision =
   | { kind: 'refuse'; reason: string }
 
 const SHELLS: Record<string, boolean> = { Bash: true, PowerShell: false }
+
+const SELF_APPROVAL_TEXT =
+  "Approving a held commit is the user's call, from their own terminal. Tell the user the commit is held and why."
 
 export const HOLD_TEXT = (reasons: string[], approveCommand: string) =>
   `triage-gate held this commit for human review. Why: ${reasons.join('; ')}. Do not retry the commit or work around this hold. Tell the user: they can read the change, and run ${approveCommand} in their own terminal to let this exact change through.`
@@ -28,6 +32,10 @@ export async function decide(payload: Payload, approvedIn: (cwd: string) => Prom
 
   if (isPosix === undefined || typeof command !== 'string') {
     return { kind: 'none' }
+  }
+
+  if (SELF_APPROVAL.test(command)) {
+    return { kind: 'refuse', reason: SELF_APPROVAL_TEXT }
   }
 
   const commit = commitIn(command, isPosix, payload.cwd)
@@ -56,7 +64,13 @@ export async function decide(payload: Payload, approvedIn: (cwd: string) => Prom
     return { kind: 'pass', verdict, reasons }
   }
 
-  const subject: Subject = { scope: commit.scope, ...(commit.cwd === undefined ? {} : { cwd: commit.cwd }), ...(commit.paths === undefined ? {} : { paths: commit.paths }) }
+  const subject: Subject = {
+    scope: commit.scope,
+    ...(commit.cwd === undefined ? {} : { cwd: commit.cwd }),
+    ...(commit.paths === undefined ? {} : { paths: commit.paths }),
+  }
+
+  await recordHold(commit.cwd ?? '.', { fingerprint, subject, reasons })
 
   return { kind: 'hold', reason: HOLD_TEXT(reasons, commandFor('approve')), fingerprint, subject, reasons }
 }
