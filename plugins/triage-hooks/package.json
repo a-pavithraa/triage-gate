@@ -1,0 +1,9 @@
+{
+  "name": "triage-hooks",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build src/main.ts --target=node --format=esm --outfile dist/triage-hook.mjs",
+    "test": "bun test"
+  }
+}
