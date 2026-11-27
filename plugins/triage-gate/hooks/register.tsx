@@ -1,8 +1,10 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, PluginOptions, Register } from 'claude-code'
 
-import type { ChangedFile, Jev, Review, Scope, Subject, Triage } from '../types'
-import { blastOf, countUsers, lineCount, parseNumstat, parseRaw, usersQuery } from './blast'
+import type { Jev, Review, Scope, Subject, Triage } from '../types'
+import { blastOf } from './blast'
+import { changeOf, fingerprintOf, inside, withUsers } from './change'
+import type { Git } from './change'
 import { addWrite, emptyTally, guidePrompt, sizeLevel, sizeNote } from './guide'
 import { JEV_MODEL, JEV_URL, PATCH_CHARS, askOf, parseJev } from './jev'
 import { paneOf } from './pane'
@@ -13,13 +15,10 @@ import { verdictOf } from './verdict'
 
 const PANE = 'triage-gate'
 const TITLE = 'Triage'
-const UNTRACKED_READ = 30
 const UNTRACKED_CHARS = 4000
-const FAN_IN_FILES = 15
 const REVIEW_CHARS = 20_000
 const REVIEW_TIMEOUT_MS = 600_000
 const TIMED_OUT = 'timed out'
-const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 
 const triage = atom({ plugin: 'triage-gate', key: 'triage' } as const, null)
 const approved = atom({ plugin: 'triage-gate', key: 'approved' } as const, [])
@@ -37,88 +36,15 @@ async function git($: EngineInterface, args: string[], where: Where = {}) {
   return ran?.exitCode === 0 ? ran.stdout : undefined
 }
 
-const inside = (cwd: string | undefined) => (cwd === undefined ? {} : { cwd })
+const gitOf = ($: EngineInterface): Git => (args, where) => git($, args, where)
 
-async function hexOf(text: string) {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
-
-  return [...new Uint8Array(digest)]
-    .slice(0, 8)
-    .map(byte => byte.toString(16).padStart(2, '0'))
-    .join('')
-}
-
-const pathspec = (paths: string[] | undefined) => (paths === undefined ? [] : ['--', ...paths])
-
-async function untrackedFiles($: EngineInterface, cwd?: string, within?: string[]) {
-  const listed = (await git($, ['ls-files', '--others', '--exclude-standard', ...pathspec(within)], inside(cwd))) ?? ''
-  const paths = listed.split(/\r?\n/).filter(Boolean)
-
-  return Promise.all(
-    paths.map(async (path, at) => {
-      const from = cwd === undefined ? path : `${cwd}/${path}`
-      const text = at < UNTRACKED_READ ? await $.fs.read(from).catch(() => '') : ''
-      const file: ChangedFile = { path, added: lineCount(text), removed: 0, isNew: true }
-
-      return { file, text }
-    }),
-  )
-}
-
-type Untracked = Awaited<ReturnType<typeof untrackedFiles>>
-
-/**
- * The paths and blobs the commit would take, so a change gets one fingerprint however it was judged: as a working
- * tree with new files, or after they were staged. Falls back to the diff text when git cannot hash the files.
- */
-async function fingerprintOf($: EngineInterface, range: string, limit: string[], untracked: Untracked, cwd?: string) {
-  const raw = await git($, ['diff', range, '--raw', '-z', '--no-abbrev', '--no-renames', ...limit], inside(cwd))
-  const [prefix = '', up = ''] = ((await git($, ['rev-parse', '--show-prefix', '--show-cdup'], inside(cwd))) ?? '').split(/\r?\n/)
-  const changed = [
-    ...parseRaw(raw ?? '').map(({ path, blob }) => ({ path, from: `${up}${path}`, blob })),
-    ...untracked.map(({ file }) => ({ path: `${prefix}${file.path}`, from: file.path, blob: undefined })),
-  ]
-  const unhashed = changed.filter(({ blob }) => blob === undefined).map(({ from }) => from)
-  const hashed =
-    unhashed.length === 0 ? '' : await git($, ['hash-object', '--stdin-paths'], { ...inside(cwd), stdin: unhashed.join('\n') })
-
-  if (raw === undefined || hashed === undefined) {
-    const diff = (await git($, ['diff', range, ...limit], inside(cwd))) ?? ''
-
-    return hexOf([diff, ...untracked.map(({ file, text }) => `${file.path}\n${text}`)].join('\n'))
-  }
-
-  const blobs = hashed.split(/\r?\n/)
-  let next = 0
-  const lines = changed.map(({ path, blob }) => `${path}\t${blob === undefined ? blobs[next++] : (blob ?? '-')}`)
-
-  return hexOf(lines.sort().join('\n'))
-}
+const readOf = ($: EngineInterface) => (path: string) => $.fs.read(path)
 
 /** The fingerprint of the change `subject` names as it stands now, without judging it; `undefined` when git failed. */
 async function fingerprintNow($: EngineInterface, subject?: Subject) {
-  const scope = subject?.scope ?? 'tree'
-  const { range, limit, paths, numstat } = await changedSince($, scope, subject?.cwd, subject?.paths)
+  const change = await changeOf(gitOf($), readOf($), subject?.scope ?? 'tree', subject?.cwd, subject?.paths)
 
-  if (numstat === undefined) {
-    return undefined
-  }
-
-  const untracked = scope === 'tree' ? await untrackedFiles($, subject?.cwd, paths) : []
-
-  return fingerprintOf($, range, limit, untracked, subject?.cwd)
-}
-
-async function usersOf($: EngineInterface, file: ChangedFile, cwd?: string): Promise<ChangedFile> {
-  const query = usersQuery(file.path)
-
-  if (query === undefined || file.isNew) {
-    return file
-  }
-
-  const found = (await git($, ['grep', '--full-name', ...query], inside(cwd))) ?? ''
-
-  return { ...file, usedBy: countUsers(found, file.path) }
+  return change === undefined ? undefined : fingerprintOf(gitOf($), change, subject?.cwd)
 }
 
 async function jevOf($: EngineInterface, key: string | undefined, { body, hunks }: ReturnType<typeof askOf>): Promise<Jev> {
@@ -141,34 +67,6 @@ async function jevOf($: EngineInterface, key: string | undefined, { body, hunks 
   }
 }
 
-/** Already staged files, from the top of the repo (`:/`) since `cwd` may be a subfolder; `undefined` when git failed. */
-async function stagedPaths($: EngineInterface, cwd?: string) {
-  const listed = await git($, ['diff', '--cached', '--name-only', '-z'], inside(cwd))
-
-  return listed
-    ?.split('\0')
-    .filter(Boolean)
-    .map(path => `:/${path}`)
-}
-
-/**
- * With `added` paths, the change is what was staged plus those paths against HEAD. A staged file's unstaged edits are
- * counted too, which errs towards judging more.
- */
-async function changedSince($: EngineInterface, scope: Scope, cwd?: string, added?: string[]) {
-  const first = scope === 'staged' ? '--cached' : 'HEAD'
-  const staged = added === undefined ? undefined : await stagedPaths($, cwd)
-  const limit = added === undefined || staged === undefined ? [] : pathspec([...staged, ...added])
-  const paths = limit.length === 0 ? undefined : added
-  const numstat = await git($, ['diff', first, '--numstat', ...limit], inside(cwd))
-
-  if (numstat !== undefined || scope === 'staged') {
-    return { range: first, limit, paths, numstat }
-  }
-
-  return { range: EMPTY_TREE, limit, paths, numstat: await git($, ['diff', EMPTY_TREE, '--numstat', ...limit], inside(cwd)) }
-}
-
 async function runTriage(
   $: EngineInterface,
   options: PluginOptions,
@@ -177,14 +75,13 @@ async function runTriage(
   added?: string[],
   command?: string,
 ): Promise<Triage | null> {
-  const { range, limit, paths, numstat } = await changedSince($, scope, cwd, added)
+  const change = await changeOf(gitOf($), readOf($), scope, cwd, added)
 
-  if (numstat === undefined) {
+  if (change === undefined) {
     return null
   }
 
-  const untracked = scope === 'tree' ? await untrackedFiles($, cwd, paths) : []
-  const tracked = parseNumstat(numstat)
+  const { range, limit, tracked, untracked } = change
 
   if (tracked.length === 0 && untracked.length === 0) {
     await update($, triage, () => null)
@@ -198,11 +95,7 @@ async function runTriage(
     ...untracked.map(({ file, text }) => `+++ new file ${file.path}\n${text.slice(0, UNTRACKED_CHARS)}`),
   ].join('\n')
   const patch = fullPatch.slice(0, PATCH_CHARS)
-  const files = await Promise.all(
-    [...tracked, ...untracked.map(({ file }) => file)].map((file, at) =>
-      at < FAN_IN_FILES ? usersOf($, file, cwd) : file,
-    ),
-  )
+  const files = await withUsers(gitOf($), [...tracked, ...untracked.map(({ file }) => file)], cwd)
   const blast = blastOf(files)
   const configured = options.typesafeApiKey
   const key =
@@ -213,7 +106,7 @@ async function runTriage(
   const subject: Subject = { scope, ...(cwd === undefined ? {} : { cwd }), ...(added === undefined ? {} : { paths: added }) }
   const judged: Triage = {
     subject,
-    fingerprint: await fingerprintOf($, range, limit, untracked, cwd),
+    fingerprint: await fingerprintOf(gitOf($), change, cwd),
     ...verdictOf(blast, jev),
     blast,
     jev,
@@ -332,14 +225,13 @@ async function runCodex($: EngineInterface, options: PluginOptions, focus = '') 
 }
 
 async function noteSize($: EngineInterface) {
-  const { numstat } = await changedSince($, 'tree')
+  const change = await changeOf(gitOf($), readOf($), 'tree')
 
-  if (numstat === undefined) {
+  if (change === undefined) {
     return
   }
 
-  const untracked = await untrackedFiles($)
-  const blast = blastOf([...parseNumstat(numstat), ...untracked.map(({ file }) => file)])
+  const blast = blastOf([...change.tracked, ...change.untracked.map(({ file }) => file)])
   const level = sizeLevel(blast.lines)
   const seen = await read($, sizeSeen)
 
