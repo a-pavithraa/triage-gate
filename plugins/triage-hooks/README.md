@@ -2,7 +2,7 @@
 
 Holds a risky commit an agent is about to make until you approve it, with plain command hooks instead of the mod API. It scores the change exactly as [triage-gate](../triage-gate) does without a TypeSafe key: lines, files and areas changed, how many code files use the changed ones, build, config and schema paths, and sensitive paths (auth, secrets, `.env` ...).
 
-Use it where the mod can't run: a Claude Code build without mods, and Codex. In Claude Code, install the mod or this plugin, not both, or every commit is judged twice.
+Use it where the mod can't run: a Claude Code build without mods, Codex and Kiro CLI. In Claude Code, install the mod or this plugin, not both, or every commit is judged twice.
 
 ## What it does
 
@@ -46,6 +46,16 @@ node plugins/triage-hooks/dist/triage-hook.mjs install-codex
 ```
 
 It adds one `PreToolUse` entry on `Bash` and leaves the rest of the file alone. Then run `/hooks` in Codex and trust it; Codex asks again after each update. `uninstall-codex` removes the entry.
+
+### Kiro CLI
+
+Kiro reads standalone hook files from `~/.kiro/hooks/`. From a clone of this repository:
+
+```
+node plugins/triage-hooks/dist/triage-hook.mjs install-kiro
+```
+
+It writes `~/.kiro/hooks/triage-gate.json`, a `PreToolUse` hook on the `shell` category, which Kiro loads at the next session start. Kiro reads no deny JSON, so in this mode a hold exits 2 with the reason on stderr, which Kiro shows the agent. On Windows Kiro runs every shell command through `execute_pwsh` and the hook through `cmd.exe`. `uninstall-kiro` removes the file.
 
 ## Next to the mod
 

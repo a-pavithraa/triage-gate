@@ -1,6 +1,6 @@
 // src/main.ts
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { join as join4, resolve as resolve2 } from "node:path";
 
 // src/approval.ts
 import { appendFile, mkdir, readFile as readFile2, writeFile } from "node:fs/promises";
@@ -278,6 +278,9 @@ function uninstallCodex(file, hookPath) {
   writeHooks(file, { ...content, hooks: kept.length === 0 ? otherEvents : { ...otherEvents, PreToolUse: kept } });
   return "removed";
 }
+
+// src/decide.ts
+import { resolve } from "node:path";
 
 // ../triage-gate/hooks/shell.ts
 var HEREDOC = /<<(?!<)-?\s*(['"]?)([A-Za-z_][\w-]*)\1/g;
@@ -601,7 +604,7 @@ function verdictOf(blast, jev) {
 }
 
 // src/decide.ts
-var SHELLS2 = { Bash: true, PowerShell: false };
+var SHELLS2 = { Bash: true, PowerShell: false, execute_bash: true, execute_pwsh: false };
 var SELF_APPROVAL_TEXT = "Approving a held commit is the user's call, from their own terminal. Tell the user the commit is held and why.";
 var HOLD_TEXT = (reasons, approveCommand, reviewCommand) => `triage-gate held this commit for human review. Why: ${reasons.join("; ")}. Do not retry the commit or work around this hold. Before the user approves, run ${reviewCommand} (in the background if your tool allows it) and show them its findings. Tell the user: they can read the change, and run ${approveCommand} in their own terminal to let this exact change through.`;
 var commandFor = (verb) => `node "${(process.argv[1] ?? "triage-hook.mjs").replace(/\\/g, "/")}" ${verb}`;
@@ -614,7 +617,9 @@ async function decide(payload, approvedIn) {
   if (SELF_APPROVAL.test(command)) {
     return { kind: "refuse", reason: SELF_APPROVAL_TEXT };
   }
-  const commit = commitIn(command, isPosix, payload.cwd);
+  const toolCwd = payload.tool_input?.cwd;
+  const cwd = typeof toolCwd === "string" && toolCwd !== "" ? resolve(payload.cwd ?? ".", toolCwd) : payload.cwd;
+  const commit = commitIn(command, isPosix, cwd);
   if (commit === undefined) {
     return { kind: "none" };
   }
@@ -640,6 +645,43 @@ async function decide(payload, approvedIn) {
   };
   await recordHold(commit.cwd ?? ".", { fingerprint, subject, reasons, blast });
   return { kind: "hold", reason: HOLD_TEXT(reasons, commandFor("approve"), commandFor("review")), fingerprint, subject, reasons };
+}
+
+// src/kiro.ts
+import { existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as readFileSync2, rmSync, writeFileSync as writeFileSync2 } from "node:fs";
+import { join as join3 } from "node:path";
+var FILE = "triage-gate.json";
+var kiroHooksDir = (home) => join3(home, ".kiro", "hooks");
+var hookFile = (hookPath) => ({
+  version: "v1",
+  hooks: [
+    {
+      name: "triage-gate",
+      trigger: "PreToolUse",
+      matcher: "shell",
+      action: { type: "command", command: `node "${hookPath}" --kiro` },
+      timeout: 30
+    }
+  ]
+});
+function installKiro(dir, hookPath) {
+  const path = join3(dir, FILE);
+  const content = `${JSON.stringify(hookFile(hookPath), null, 2)}
+`;
+  if (existsSync2(path) && readFileSync2(path, "utf8") === content) {
+    return "already there";
+  }
+  mkdirSync2(dir, { recursive: true });
+  writeFileSync2(path, content);
+  return "added";
+}
+function uninstallKiro(dir) {
+  const path = join3(dir, FILE);
+  if (!existsSync2(path)) {
+    return "not there";
+  }
+  rmSync(path);
+  return "removed";
 }
 
 // src/review.ts
@@ -799,8 +841,11 @@ var USAGE = `triage-hook: holds a risky git commit an agent is about to make.
   approve        let the held change through, run in the repository from your own terminal
   review [focus] review the held change in a fresh codex or claude run (TRIAGE_REVIEWER picks one)
   install-codex  add this hook to Codex's hooks.json ($CODEX_HOME or ~/.codex)
-  uninstall-codex  remove it again`;
-var thisFile = () => resolve(process.argv[1] ?? "triage-hook.mjs").replace(/\\/g, "/");
+  uninstall-codex  remove it again
+  install-kiro   write ~/.kiro/hooks/triage-gate.json
+  uninstall-kiro remove it again
+  --kiro         run as a Kiro PreToolUse hook: a hold exits 2 with the reason on stderr`;
+var thisFile = () => resolve2(process.argv[1] ?? "triage-hook.mjs").replace(/\\/g, "/");
 async function stdinText() {
   const chunks = [];
   for await (const chunk of process.stdin)
@@ -808,10 +853,16 @@ async function stdinText() {
   return Buffer.concat(chunks).toString("utf8");
 }
 var denied = (reason) => JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
-async function hook() {
+async function hook(isKiro) {
   try {
     const decision = await decide(JSON.parse(await stdinText()), approvedIn);
-    if (decision.kind === "hold" || decision.kind === "refuse") {
+    if (decision.kind !== "hold" && decision.kind !== "refuse") {
+      return;
+    }
+    if (isKiro) {
+      process.stderr.write(decision.reason);
+      process.exitCode = 2;
+    } else {
       process.stdout.write(denied(decision.reason));
     }
   } catch {
@@ -831,8 +882,8 @@ Ask the agent to run the commit again.
   }
 }
 var [verb] = process.argv.slice(2);
-if (verb === undefined) {
-  await hook();
+if (verb === undefined || verb === "--kiro") {
+  await hook(verb === "--kiro");
 } else if (verb === "approve") {
   await approveHere();
 } else if (verb === "review") {
@@ -849,6 +900,15 @@ if (verb === undefined) {
   const file = codexHooksFile(process.env, homedir());
   process.stdout.write(uninstallCodex(file, thisFile()) === "removed" ? `Removed from ${file}.
 ` : `Not in ${file}.
+`);
+} else if (verb === "install-kiro") {
+  const dir = kiroHooksDir(homedir());
+  process.stdout.write(`${installKiro(dir, thisFile()) === "added" ? "Added" : "Already"} ${join4(dir, "triage-gate.json")}. Kiro loads it at the next session start.
+`);
+} else if (verb === "uninstall-kiro") {
+  const dir = kiroHooksDir(homedir());
+  process.stdout.write(uninstallKiro(dir) === "removed" ? `Removed ${join4(dir, "triage-gate.json")}.
+` : `Not installed in ${dir}.
 `);
 } else {
   process.stderr.write(`${USAGE}

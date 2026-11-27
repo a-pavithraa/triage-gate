@@ -1,3 +1,5 @@
+import { resolve } from 'node:path'
+
 import { blastOf } from '../../triage-gate/hooks/blast'
 import { changeOf, fingerprintOf, withUsers } from '../../triage-gate/hooks/change'
 import { commitIn } from '../../triage-gate/hooks/shell'
@@ -6,7 +8,7 @@ import type { Subject, Verdict } from '../../triage-gate/types'
 import { SELF_APPROVAL, recordHold } from './approval'
 import { nodeGit, readText } from './git'
 
-export type Payload = { tool_name?: string; tool_input?: { command?: unknown }; cwd?: string }
+export type Payload = { tool_name?: string; tool_input?: { command?: unknown; cwd?: unknown }; cwd?: string }
 
 export type Decision =
   | { kind: 'none' }
@@ -14,7 +16,8 @@ export type Decision =
   | { kind: 'hold'; reason: string; fingerprint: string; subject: Subject; reasons: string[] }
   | { kind: 'refuse'; reason: string }
 
-const SHELLS: Record<string, boolean> = { Bash: true, PowerShell: false }
+/** Whether each shell tool's commands parse as POSIX: Claude Code and Codex name theirs Bash and PowerShell, Kiro execute_bash and execute_pwsh. */
+const SHELLS: Record<string, boolean> = { Bash: true, PowerShell: false, execute_bash: true, execute_pwsh: false }
 
 const SELF_APPROVAL_TEXT =
   "Approving a held commit is the user's call, from their own terminal. Tell the user the commit is held and why."
@@ -38,7 +41,9 @@ export async function decide(payload: Payload, approvedIn: (cwd: string) => Prom
     return { kind: 'refuse', reason: SELF_APPROVAL_TEXT }
   }
 
-  const commit = commitIn(command, isPosix, payload.cwd)
+  const toolCwd = payload.tool_input?.cwd
+  const cwd = typeof toolCwd === 'string' && toolCwd !== '' ? resolve(payload.cwd ?? '.', toolCwd) : payload.cwd
+  const commit = commitIn(command, isPosix, cwd)
 
   if (commit === undefined) {
     return { kind: 'none' }

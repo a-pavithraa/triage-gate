@@ -1,5 +1,5 @@
 {
   "name": "triage-hooks",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Before an agent commits, scores the change with triage-gate's blast radius and holds a risky commit until you approve it from your own terminal. Plain command hooks, for Claude Code builds without mods; Codex and Kiro install the same file."
 }
