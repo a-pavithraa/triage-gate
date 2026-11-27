@@ -5,8 +5,9 @@ Holds a risky commit an agent is about to make until you have looked at it.
 | Plugin | Kind | In one line |
 |---|---|---|
 | [triage-gate](plugins/triage-gate) | mod | Scores the change before Claude commits, and holds it in a pane you approve from |
+| [triage-hooks](plugins/triage-hooks) | hooks | The same score and hold as plain command hooks, for Claude Code without mods; you approve from your terminal |
 
-A **mod** is a Claude Code plugin that runs code inside Claude Code and can show you panes, bands, buttons and toasts. triage-gate moved here from [claude-mods](https://github.com/a-pavithraa/claude-mods) with its history.
+A **mod** is a Claude Code plugin that runs code inside Claude Code and can show you panes, bands, buttons and toasts. **hooks** are plain command hooks, which work on builds without mods. In Claude Code, install one of the two, not both. triage-gate moved here from [claude-mods](https://github.com/a-pavithraa/claude-mods) with its history.
 
 ## Install
 

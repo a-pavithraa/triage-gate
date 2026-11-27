@@ -7,6 +7,10 @@
     {
       "name": "triage-gate",
       "source": "./plugins/triage-gate"
+    },
+    {
+      "name": "triage-hooks",
+      "source": "./plugins/triage-hooks"
     }
   ]
 }
