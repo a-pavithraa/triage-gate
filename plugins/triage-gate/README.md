@@ -26,10 +26,16 @@ Commands (each works without the pane):
 
 At the end of a turn it also raises a toast when the uncommitted change grows past a size level, once per level.
 
+Install (Claude Code 2.1.275 or later, with mods):
+
+```
+/plugin install triage-gate --marketplace a-pavithraa/triage-gate
+```
+
 Setup:
 
 ```
-claude plugin configure triage-gate@my-mods
+claude plugin configure triage-gate@triage-gate
 ```
 
 The `typesafeApiKey` option is secret; `TYPESAFE_API_KEY` is the fallback. Without either, triage uses the blast radius alone. `jevModel` picks the Jev version: `jev-1.13.0` by default, since the thresholds were tuned on it; `jev-1.14.0` or `jev-latest` otherwise. `codexModel` picks the Codex review model.

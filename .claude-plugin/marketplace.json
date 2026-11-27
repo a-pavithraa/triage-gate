@@ -1,0 +1,12 @@
+{
+  "name": "triage-gate",
+  "owner": {
+    "name": "a-pavithraa"
+  },
+  "plugins": [
+    {
+      "name": "triage-gate",
+      "source": "./plugins/triage-gate"
+    }
+  ]
+}
