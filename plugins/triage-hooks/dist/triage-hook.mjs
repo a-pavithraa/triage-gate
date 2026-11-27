@@ -603,7 +603,7 @@ function verdictOf(blast, jev) {
 // src/decide.ts
 var SHELLS2 = { Bash: true, PowerShell: false };
 var SELF_APPROVAL_TEXT = "Approving a held commit is the user's call, from their own terminal. Tell the user the commit is held and why.";
-var HOLD_TEXT = (reasons, approveCommand) => `triage-gate held this commit for human review. Why: ${reasons.join("; ")}. Do not retry the commit or work around this hold. Tell the user: they can read the change, and run ${approveCommand} in their own terminal to let this exact change through.`;
+var HOLD_TEXT = (reasons, approveCommand, reviewCommand) => `triage-gate held this commit for human review. Why: ${reasons.join("; ")}. Do not retry the commit or work around this hold. Before the user approves, run ${reviewCommand} (in the background if your tool allows it) and show them its findings. Tell the user: they can read the change, and run ${approveCommand} in their own terminal to let this exact change through.`;
 var commandFor = (verb) => `node "${(process.argv[1] ?? "triage-hook.mjs").replace(/\\/g, "/")}" ${verb}`;
 async function decide(payload, approvedIn) {
   const isPosix = SHELLS2[payload.tool_name ?? ""];
@@ -624,7 +624,8 @@ async function decide(payload, approvedIn) {
     return { kind: "none" };
   }
   const files = await withUsers(git, [...change.tracked, ...change.untracked.map(({ file }) => file)], commit.cwd);
-  const { verdict, reasons } = verdictOf(blastOf(files), { status: "off" });
+  const blast = blastOf(files);
+  const { verdict, reasons } = verdictOf(blast, { status: "off" });
   if (verdict !== "hold") {
     return { kind: "pass", verdict, reasons };
   }
@@ -637,14 +638,166 @@ async function decide(payload, approvedIn) {
     ...commit.cwd === undefined ? {} : { cwd: commit.cwd },
     ...commit.paths === undefined ? {} : { paths: commit.paths }
   };
-  await recordHold(commit.cwd ?? ".", { fingerprint, subject, reasons });
-  return { kind: "hold", reason: HOLD_TEXT(reasons, commandFor("approve")), fingerprint, subject, reasons };
+  await recordHold(commit.cwd ?? ".", { fingerprint, subject, reasons, blast });
+  return { kind: "hold", reason: HOLD_TEXT(reasons, commandFor("approve"), commandFor("review")), fingerprint, subject, reasons };
+}
+
+// src/review.ts
+import { spawn as spawnChild, spawnSync } from "node:child_process";
+
+// ../triage-gate/hooks/review.ts
+var FILES_REVIEWED = 15;
+var FINDINGS_ASKED = 5;
+var GUIDE_CHARS = 8000;
+function reviewScope(judged, focus) {
+  const blast = judged?.blast;
+  const pointed = judged === null ? [] : flagsOf(judged.blast, judged.jev).map((flag) => flag.at?.path);
+  const isFlagged = (path) => SENSITIVE_PATH.test(path) || (blast?.risky.includes(path) ?? false) || blast?.widest?.path === path || pointed.includes(path);
+  const bySize = [...blast?.files ?? []].sort((a, b) => b.added + b.removed - (a.added + a.removed));
+  const flagged = bySize.filter((file) => isFlagged(file.path));
+  const files = [...flagged, ...bySize.filter((file) => !isFlagged(file.path))].slice(0, FILES_REVIEWED).map((file) => file.path);
+  const changed = blast?.files.length ?? 0;
+  const covers = files.length === 0 ? "every uncommitted change" : files.length === changed ? `the ${changed} changed ${changed === 1 ? "file" : "files"}` : flagged.length === 0 ? `the ${files.length} largest of ${changed} changed files` : `${files.length} of ${changed} changed files, flagged ones first, then the largest`;
+  return { files, label: focus === "" ? covers : `${covers}, focus: ${focus}` };
+}
+function reviewPrompt(judged, focus, intent = { asks: [] }) {
+  const { files } = reviewScope(judged, focus);
+  return [
+    "Review the uncommitted changes in this repository. Do not change any files.",
+    files.length > 0 ? `Review only these files, and read others only when one of these calls them:
+${files.join(`
+`)}` : "",
+    intent.asks.length > 0 ? `What the user asked for, in their own words, oldest first:
+${intent.asks.map((ask) => `> ${ask.replaceAll(`
+`, " ")}`).join(`
+`)}` : "",
+    intent.brief === undefined ? "" : `The implementer's own summary of what was built. Check the code against it; it may be wrong:
+${intent.brief}`,
+    intent.asks.length > 0 || intent.brief !== undefined ? "Report where the code does not do what was asked, as well as plain bugs." : "",
+    intent.guide === undefined ? "" : `The repository's review guide (REVIEW.md, as committed). Follow it. Where it is more specific than the rules below, it wins:
+${intent.guide}`,
+    judged !== null && judged.reasons.length > 0 ? `An earlier triage flagged: ${judged.reasons.join("; ")}.` : "",
+    focus === "" ? "" : `Focus on: ${focus}`,
+    [
+      "Report a finding only when you can trace it. Start at a supported entry point: a user action, a route the app calls, a job, an event, or data the schema allows. Follow it through the changed lines to a wrong result someone would see.",
+      "Then look for the strongest reason it cannot happen: an earlier guard, a type, a database constraint, server-side validation, or a caller that never sends that value. Drop the finding if one holds.",
+      "Leave out style, naming, formatting and anything a linter or type checker would catch."
+    ].join(" "),
+    `Report at most ${FINDINGS_ASKED} findings, one per cause, the most serious first. Write one or two sentences of summary, then a line "Review comments:", then each finding in exactly this shape:`,
+    `- [P1] <short title> -- <file>:<line>
+  <the entry point, what happens, and the wrong result>`,
+    "Use P1 only when the wrong result reaches a normal user doing normal work, or breaks a rule the repository writes down; use P0 if it loses data or breaks security. A rare setup, such as an unusual time zone, a tiny screen or years-old data, is P2 at most, as is a real nit not worth a fix round. Use P3 for a bug the code had before this change. Zero findings is a valid result: if nothing survives, say so and list none."
+  ].filter(Boolean).join(`
+
+`);
+}
+var FINDING = /^- \[(P\d)\] (.+?) (?:—|--) (\S+?:\d+(?:-\d+)?)\s*$/;
+var COMMENTS_HEADING = /^(full )?review comments?:\s*$/i;
+function parseReview(text) {
+  const findings = [];
+  const summary = [];
+  for (const line of text.split(/\r?\n/)) {
+    const found = FINDING.exec(line);
+    const last = findings[findings.length - 1];
+    if (found !== null) {
+      findings.push({ priority: found[1] ?? "", title: found[2] ?? "", at: found[3] ?? "", body: "" });
+    } else if (last !== undefined) {
+      last.body = `${last.body} ${line.trim()}`.trim();
+    } else if (!COMMENTS_HEADING.test(line.trim())) {
+      summary.push(line);
+    }
+  }
+  return { summary: summary.join(`
+`).trim(), findings };
+}
+var listOf = (findings) => findings.map((one) => `- [${one.priority}] ${one.title} (${one.at})
+  ${one.body}`).join(`
+`);
+function fixPrompt(findings, reviewer = "Codex") {
+  return [
+    `${reviewer} reviewed the uncommitted change. Its P tags are a hint and often overstate; P3 means ${reviewer} thinks the code had it before this change. Judge each finding yourself:`,
+    [
+      "1. Trace it in the code from a supported entry point to the wrong result, or name the guard that stops it.",
+      "2. Fix it only if the trace holds and the wrong result reaches a normal user doing normal work, loses data, breaks security, or breaks a rule the repository writes down. If REVIEW.md exists, its severity rules decide.",
+      "3. Otherwise change no code. Answer it in one line: wrong, intentional, rare, or there before this change, with the reason. Record a follow-up worth keeping where the repository keeps known gaps."
+    ].join(`
+`),
+    "Fix the whole class of bug, but nothing beyond it without asking me. Rejecting a finding is a valid outcome.",
+    `Findings:
+${listOf(findings)}`,
+    "Finish with a table: finding, verdict (fixed, wrong, intentional, rare, pre-existing), how often times how bad (each 1 to 10), and the guard or the fix."
+  ].join(`
+
+`);
+}
+
+// src/review.ts
+var REVIEW_TIMEOUT_MS = 600000;
+var isWindows = process.platform === "win32";
+var REVIEWERS = {
+  codex: { name: "Codex", argv: ["codex", "exec", "review", "-"] },
+  claude: {
+    name: "Claude",
+    argv: ["claude", "-p", "--allowedTools", "Read Grep Glob Bash(git diff:*) Bash(git status:*) Bash(git show:*) Bash(git log:*)"]
+  }
+};
+var onPath = (cli) => spawnSync(isWindows ? "where" : "which", [cli], { stdio: "ignore" }).status === 0;
+function reviewerOf(env, installed) {
+  const asked = env.TRIAGE_REVIEWER?.toLowerCase();
+  if (asked !== undefined && REVIEWERS[asked] !== undefined) {
+    return REVIEWERS[asked];
+  }
+  return ["codex", "claude"].filter((cli) => installed(cli)).map((cli) => REVIEWERS[cli])[0];
+}
+var nodeSpawn = (argv, input, cwd, timeoutMs) => new Promise((resolve) => {
+  const child = spawnChild(isWindows ? "cmd.exe" : argv[0] ?? "", isWindows ? ["/d", "/c", ...argv] : argv.slice(1), { cwd });
+  const said = { stdout: "", stderr: "" };
+  let isTimedOut = false;
+  const timer = setTimeout(() => {
+    isTimedOut = true;
+    child.kill();
+  }, timeoutMs);
+  child.stdout.on("data", (chunk) => said.stdout += String(chunk));
+  child.stderr.on("data", (chunk) => said.stderr += String(chunk));
+  child.on("error", (error) => {
+    clearTimeout(timer);
+    resolve({ code: null, stdout: said.stdout, stderr: `${said.stderr}${error.message}`, isTimedOut });
+  });
+  child.on("close", (code) => {
+    clearTimeout(timer);
+    resolve({ code, ...said, isTimedOut });
+  });
+  child.stdin.end(input);
+});
+async function runReview(cwd, focus, reviewer, spawn) {
+  const held = await lastHold(cwd);
+  if (held?.blast === undefined) {
+    return "Nothing is held in this repository. Ask the agent to commit again so the change is judged first.";
+  }
+  if (reviewer === undefined) {
+    return "No reviewer found. Install the Codex CLI or Claude Code, or set TRIAGE_REVIEWER=codex or TRIAGE_REVIEWER=claude.";
+  }
+  const at = held.subject.cwd ?? cwd;
+  const guide = (await nodeGit()(["show", "HEAD:REVIEW.md"], { cwd: at }))?.trim();
+  const judged = { ...held, verdict: "hold", points: 0, jev: { status: "off" }, isPatchCut: false };
+  const prompt = reviewPrompt(judged, focus, { asks: [], ...guide ? { guide: guide.slice(0, GUIDE_CHARS) } : {} });
+  const ran = await spawn(reviewer.argv, prompt, at, REVIEW_TIMEOUT_MS);
+  if (ran.isTimedOut || ran.code !== 0) {
+    const why = ran.isTimedOut ? "timed out after 10 minutes" : `exited with ${ran.code ?? "no code"}: ${ran.stderr.trim().split(/\r?\n/).pop() ?? ""}`;
+    return `The review did not run: ${reviewer.name} ${why}. This is not a clean review; tell the user.`;
+  }
+  const { summary, findings } = parseReview(ran.stdout);
+  return findings.length === 0 ? `${reviewer.name} reviewed the change and found no issues.
+${summary}`.trim() : `${summary}
+
+${fixPrompt(findings, reviewer.name)}`.trim();
 }
 
 // src/main.ts
 var USAGE = `triage-hook: holds a risky git commit an agent is about to make.
   (no argument)  run as a PreToolUse hook: reads the payload on stdin
   approve        let the held change through, run in the repository from your own terminal
+  review [focus] review the held change in a fresh codex or claude run (TRIAGE_REVIEWER picks one)
   install-codex  add this hook to Codex's hooks.json ($CODEX_HOME or ~/.codex)
   uninstall-codex  remove it again`;
 var thisFile = () => resolve(process.argv[1] ?? "triage-hook.mjs").replace(/\\/g, "/");
@@ -682,6 +835,10 @@ if (verb === undefined) {
   await hook();
 } else if (verb === "approve") {
   await approveHere();
+} else if (verb === "review") {
+  const focus = process.argv.slice(3).join(" ");
+  process.stdout.write(`${await runReview(process.cwd(), focus, reviewerOf(process.env, onPath), nodeSpawn)}
+`);
 } else if (verb === "install-codex") {
   const file = codexHooksFile(process.env, homedir());
   const done = installCodex(file, thisFile());

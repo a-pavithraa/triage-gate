@@ -5,10 +5,12 @@ import { approve, approvedIn } from './approval'
 import { codexHooksFile, installCodex, uninstallCodex } from './codex'
 import { decide } from './decide'
 import type { Payload } from './decide'
+import { nodeSpawn, onPath, reviewerOf, runReview } from './review'
 
 const USAGE = `triage-hook: holds a risky git commit an agent is about to make.
   (no argument)  run as a PreToolUse hook: reads the payload on stdin
   approve        let the held change through, run in the repository from your own terminal
+  review [focus] review the held change in a fresh codex or claude run (TRIAGE_REVIEWER picks one)
   install-codex  add this hook to Codex's hooks.json ($CODEX_HOME or ~/.codex)
   uninstall-codex  remove it again`
 
@@ -55,6 +57,9 @@ if (verb === undefined) {
   await hook()
 } else if (verb === 'approve') {
   await approveHere()
+} else if (verb === 'review') {
+  const focus = process.argv.slice(3).join(' ')
+  process.stdout.write(`${await runReview(process.cwd(), focus, reviewerOf(process.env, onPath), nodeSpawn)}\n`)
 } else if (verb === 'install-codex') {
   const file = codexHooksFile(process.env, homedir())
   const done = installCodex(file, thisFile())

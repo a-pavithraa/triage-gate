@@ -120,9 +120,9 @@ const listOf = (findings: Finding[]) =>
  * Replays showed Codex tagging most findings P1 whatever the prompt said, so the tag cannot decide
  * what gets fixed: Claude applies the consequence test to every finding itself.
  */
-export function fixPrompt(findings: Finding[]): string {
+export function fixPrompt(findings: Finding[], reviewer = 'Codex'): string {
   return [
-    'Codex reviewed the uncommitted change. Its P tags are a hint and often overstate; P3 means Codex thinks the code had it before this change. Judge each finding yourself:',
+    `${reviewer} reviewed the uncommitted change. Its P tags are a hint and often overstate; P3 means ${reviewer} thinks the code had it before this change. Judge each finding yourself:`,
     [
       '1. Trace it in the code from a supported entry point to the wrong result, or name the guard that stops it.',
       '2. Fix it only if the trace holds and the wrong result reaches a normal user doing normal work, loses data, breaks security, or breaks a rule the repository writes down. If REVIEW.md exists, its severity rules decide.',

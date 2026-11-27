@@ -19,6 +19,14 @@ node "<plugin folder>/dist/triage-hook.mjs" approve
 
 The exact command is in the hold message. An approval covers that exact change: one more edit and the next commit is judged again. The hook refuses any agent command that runs `approve` or writes the approval list.
 
+The hold also tells the agent to run a review before you approve:
+
+```
+node "<plugin folder>/dist/triage-hook.mjs" review [focus]
+```
+
+It runs triage-gate's `/gate codex` prompt in a fresh process: the flagged files first, at most 15, the repository's `REVIEW.md` as committed at `HEAD`, a finding only when it traces from an entry point to a wrong result, at most 5. The reviewer is `codex exec review` when Codex is installed, else `claude -p`; `TRIAGE_REVIEWER=codex` or `claude` picks one. Its findings come back with the mod's fix rules: the reviewer's tags are a hint, and the agent re-traces each finding before fixing it. A reviewer that fails or times out (10 minutes) is reported as failed, never as a clean review. It runs on your own Codex or Claude account.
+
 Holds and approvals live in the repository's git folder (`.git/triage-gate/`), so the tree stays clean. Any error inside the hook lets the commit through.
 
 ## Install
@@ -41,7 +49,7 @@ It adds one `PreToolUse` entry on `Bash` and leaves the rest of the file alone. 
 
 ## Next to the mod
 
-The mod also has a pane, a toast when a review is recommended, `/gate codex`, and Jev's judgements with a key. This plugin has only the hold and the approval.
+The mod also has a pane, a toast when a review is recommended, and Jev's judgements with a key. This plugin has the hold, the approval and the review, as text.
 
 ## Development
 

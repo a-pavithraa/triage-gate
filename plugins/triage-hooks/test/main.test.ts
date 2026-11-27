@@ -29,6 +29,7 @@ test('a held commit prints the deny JSON and exits 0', () => {
   expect(out.hookEventName).toBe('PreToolUse')
   expect(out.permissionDecision).toBe('deny')
   expect(out.permissionDecisionReason).toContain('triage-hook.mjs" approve')
+  expect(out.permissionDecisionReason).toContain('triage-hook.mjs" review')
 })
 
 test('a passing commit prints nothing', () => {

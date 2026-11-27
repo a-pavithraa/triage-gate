@@ -19,8 +19,8 @@ const SHELLS: Record<string, boolean> = { Bash: true, PowerShell: false }
 const SELF_APPROVAL_TEXT =
   "Approving a held commit is the user's call, from their own terminal. Tell the user the commit is held and why."
 
-export const HOLD_TEXT = (reasons: string[], approveCommand: string) =>
-  `triage-gate held this commit for human review. Why: ${reasons.join('; ')}. Do not retry the commit or work around this hold. Tell the user: they can read the change, and run ${approveCommand} in their own terminal to let this exact change through.`
+export const HOLD_TEXT = (reasons: string[], approveCommand: string, reviewCommand: string) =>
+  `triage-gate held this commit for human review. Why: ${reasons.join('; ')}. Do not retry the commit or work around this hold. Before the user approves, run ${reviewCommand} (in the background if your tool allows it) and show them its findings. Tell the user: they can read the change, and run ${approveCommand} in their own terminal to let this exact change through.`
 
 /** How the user runs this file to approve: the bundled script's own path, with slashes every shell reads the same. */
 export const commandFor = (verb: string) => `node "${(process.argv[1] ?? 'triage-hook.mjs').replace(/\\/g, '/')}" ${verb}`
@@ -52,7 +52,8 @@ export async function decide(payload: Payload, approvedIn: (cwd: string) => Prom
   }
 
   const files = await withUsers(git, [...change.tracked, ...change.untracked.map(({ file }) => file)], commit.cwd)
-  const { verdict, reasons } = verdictOf(blastOf(files), { status: 'off' })
+  const blast = blastOf(files)
+  const { verdict, reasons } = verdictOf(blast, { status: 'off' })
 
   if (verdict !== 'hold') {
     return { kind: 'pass', verdict, reasons }
@@ -70,7 +71,7 @@ export async function decide(payload: Payload, approvedIn: (cwd: string) => Prom
     ...(commit.paths === undefined ? {} : { paths: commit.paths }),
   }
 
-  await recordHold(commit.cwd ?? '.', { fingerprint, subject, reasons })
+  await recordHold(commit.cwd ?? '.', { fingerprint, subject, reasons, blast })
 
-  return { kind: 'hold', reason: HOLD_TEXT(reasons, commandFor('approve')), fingerprint, subject, reasons }
+  return { kind: 'hold', reason: HOLD_TEXT(reasons, commandFor('approve'), commandFor('review')), fingerprint, subject, reasons }
 }

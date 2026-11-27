@@ -2,10 +2,10 @@ import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 
 import { changeOf, fingerprintOf } from '../../triage-gate/hooks/change'
-import type { Subject } from '../../triage-gate/types'
+import type { Blast, Subject } from '../../triage-gate/types'
 import { nodeGit, readText } from './git'
 
-export type Held = { fingerprint: string; subject: Subject; reasons: string[] }
+export type Held = { fingerprint: string; subject: Subject; reasons: string[]; blast: Blast }
 
 export const SELF_APPROVAL = /triage-hook\.mjs["']?\s+approve\b|triage-gate[\\/]+approved\b/
 
