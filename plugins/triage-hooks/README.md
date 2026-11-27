@@ -17,7 +17,7 @@ To approve, run this in the repository from your own terminal, then ask the agen
 node "<plugin folder>/dist/triage-hook.mjs" approve
 ```
 
-The exact command is in the hold message. An approval covers that exact change: one more edit and the next commit is judged again. The hook refuses any agent command that runs `approve` or writes the approval list.
+The exact command is in the hold message. An approval covers that exact change: one more edit and the next commit is judged again. The hook refuses an agent shell command that names `triage-hook.mjs approve` or the `triage-gate/approved` file. That stops an agent copying the approve command from the hold message; it does not stop one set on working around the hold, for example by writing the file through an editing tool or a script. Like every hook, it is a guard rail, not a lock.
 
 The hold also tells the agent to run a review before you approve:
 
@@ -27,7 +27,7 @@ node "<plugin folder>/dist/triage-hook.mjs" review [focus]
 
 It runs triage-gate's `/gate codex` prompt in a fresh process: the flagged files first, at most 15, the repository's `REVIEW.md` as committed at `HEAD`, a finding only when it traces from an entry point to a wrong result, at most 5. The reviewer is `codex exec review` when Codex is installed, else `claude -p`; `TRIAGE_REVIEWER=codex` or `claude` picks one. Its findings come back with the mod's fix rules: the reviewer's tags are a hint, and the agent re-traces each finding before fixing it. A reviewer that fails or times out (10 minutes) is reported as failed, never as a clean review. It runs on your own Codex or Claude account.
 
-Holds and approvals live in the repository's git folder (`.git/triage-gate/`), so the tree stays clean. Any error inside the hook lets the commit through.
+Holds and approvals live in the repository's git folder (`.git/triage-gate/`), so the tree stays clean. Any error inside the hook lets the commit through. Kiro is the exception when the hook can't start at all: it blocks a tool on any non-zero exit, so if `node` or the registered file is missing, every shell command is blocked until you run `uninstall-kiro` or delete `~/.kiro/hooks/triage-gate.json`.
 
 ## Install
 
@@ -55,7 +55,7 @@ Kiro reads standalone hook files from `~/.kiro/hooks/`. From a clone of this rep
 node plugins/triage-hooks/dist/triage-hook.mjs install-kiro
 ```
 
-It writes `~/.kiro/hooks/triage-gate.json`, a `PreToolUse` hook on the `shell` category, which Kiro loads at the next session start. Kiro reads no deny JSON, so in this mode a hold exits 2 with the reason on stderr, which Kiro shows the agent. On Windows Kiro runs every shell command through `execute_pwsh` and the hook through `cmd.exe`. `uninstall-kiro` removes the file.
+It writes `~/.kiro/hooks/triage-gate.json`, a `PreToolUse` hook on the `shell` category, which Kiro loads at the next session start. Kiro reads no deny JSON, so in this mode a hold exits 2 with the reason on stderr, which Kiro shows the agent. On Windows Kiro runs every shell command through `execute_pwsh` and the hook through `cmd.exe`. `uninstall-kiro` removes the file. Run `install-kiro` from a clone, not from Claude Code's plugin cache: the cache keeps one folder per version, so the registered file would vanish on the next update; `install-kiro` warns when it is run from there.
 
 ## Next to the mod
 

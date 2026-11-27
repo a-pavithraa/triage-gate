@@ -1,8 +1,12 @@
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import { expect, test } from 'bun:test'
 
 import { approvedIn } from '../src/approval'
 import { decide } from '../src/decide'
-import { reviewerOf, runReview } from '../src/review'
+import { nodeSpawn, reviewerOf, runReview } from '../src/review'
 import type { Spawn } from '../src/review'
 import { repo, wideChange, widelyUsed } from './repo'
 
@@ -75,3 +79,15 @@ test('no reviewer installed says how to set one', async () => {
 
   expect(await runReview(r.root, '', undefined, spawnAnswering({}).spawn)).toContain('TRIAGE_REVIEWER')
 })
+
+test('a reviewer that outlives the timeout is stopped and reported as timed out', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sleeper-'))
+  const sleeper = join(dir, 'sleeper.cjs')
+  writeFileSync(sleeper, 'setTimeout(() => {}, 20000)\n')
+  const startedAt = Date.now()
+
+  const ran = await nodeSpawn(['node', sleeper], '', dir, 500)
+
+  expect(ran.isTimedOut).toBe(true)
+  expect(Date.now() - startedAt).toBeLessThan(8000)
+}, 30000)

@@ -5,7 +5,7 @@ import { approve, approvedIn } from './approval'
 import { codexHooksFile, installCodex, uninstallCodex } from './codex'
 import { decide } from './decide'
 import type { Payload } from './decide'
-import { installKiro, kiroHooksDir, uninstallKiro } from './kiro'
+import { VERSIONED_COPY_WARNING, installKiro, isVersionedCopy, kiroHooksDir, uninstallKiro } from './kiro'
 import { nodeSpawn, onPath, reviewerOf, runReview } from './review'
 
 const USAGE = `triage-hook: holds a risky git commit an agent is about to make.
@@ -88,6 +88,10 @@ if (verb === undefined || verb === '--kiro') {
 } else if (verb === 'install-kiro') {
   const dir = kiroHooksDir(homedir())
   process.stdout.write(`${installKiro(dir, thisFile()) === 'added' ? 'Added' : 'Already'} ${join(dir, 'triage-gate.json')}. Kiro loads it at the next session start.\n`)
+
+  if (isVersionedCopy(thisFile())) {
+    process.stderr.write(`${VERSIONED_COPY_WARNING}\n`)
+  }
 } else if (verb === 'uninstall-kiro') {
   const dir = kiroHooksDir(homedir())
   process.stdout.write(uninstallKiro(dir) === 'removed' ? `Removed ${join(dir, 'triage-gate.json')}.\n` : `Not installed in ${dir}.\n`)

@@ -652,6 +652,8 @@ import { existsSync as existsSync2, mkdirSync as mkdirSync2, readFileSync as rea
 import { join as join3 } from "node:path";
 var FILE = "triage-gate.json";
 var kiroHooksDir = (home) => join3(home, ".kiro", "hooks");
+var isVersionedCopy = (hookPath) => /[\\/]\.claude[\\/]plugins[\\/]cache[\\/]/.test(hookPath);
+var VERSIONED_COPY_WARNING = "Warning: this file is in the Claude Code plugin cache, which is replaced on every plugin update. If the file is gone, Kiro blocks every shell command. Run install-kiro from a clone of the repository instead, or run uninstall-kiro before updating.";
 var hookFile = (hookPath) => ({
   version: "v1",
   hooks: [
@@ -797,7 +799,11 @@ var nodeSpawn = (argv, input, cwd, timeoutMs) => new Promise((resolve) => {
   let isTimedOut = false;
   const timer = setTimeout(() => {
     isTimedOut = true;
-    child.kill();
+    if (isWindows && child.pid !== undefined) {
+      spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+    } else {
+      child.kill();
+    }
   }, timeoutMs);
   child.stdout.on("data", (chunk) => said.stdout += String(chunk));
   child.stderr.on("data", (chunk) => said.stderr += String(chunk));
@@ -905,6 +911,10 @@ if (verb === undefined || verb === "--kiro") {
   const dir = kiroHooksDir(homedir());
   process.stdout.write(`${installKiro(dir, thisFile()) === "added" ? "Added" : "Already"} ${join4(dir, "triage-gate.json")}. Kiro loads it at the next session start.
 `);
+  if (isVersionedCopy(thisFile())) {
+    process.stderr.write(`${VERSIONED_COPY_WARNING}
+`);
+  }
 } else if (verb === "uninstall-kiro") {
   const dir = kiroHooksDir(homedir());
   process.stdout.write(uninstallKiro(dir) === "removed" ? `Removed ${join4(dir, "triage-gate.json")}.

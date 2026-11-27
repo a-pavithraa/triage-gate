@@ -37,7 +37,10 @@ export function reviewerOf(env: Record<string, string | undefined>, installed: (
   return ['codex', 'claude'].filter(cli => installed(cli)).map(cli => REVIEWERS[cli])[0]
 }
 
-/** Runs `argv` with `input` on stdin; npm-installed CLIs on Windows are .cmd shims, so they go through cmd.exe. */
+/**
+ * Runs `argv` with `input` on stdin; npm-installed CLIs on Windows are .cmd shims, so they go through cmd.exe. Killing
+ * cmd.exe alone leaves the reviewer holding the output pipe open, so a timeout ends the whole process tree.
+ */
 export const nodeSpawn: Spawn = (argv, input, cwd, timeoutMs) =>
   new Promise(resolve => {
     const child = spawnChild(isWindows ? 'cmd.exe' : argv[0] ?? '', isWindows ? ['/d', '/c', ...argv] : argv.slice(1), { cwd })
@@ -45,7 +48,12 @@ export const nodeSpawn: Spawn = (argv, input, cwd, timeoutMs) =>
     let isTimedOut = false
     const timer = setTimeout(() => {
       isTimedOut = true
-      child.kill()
+
+      if (isWindows && child.pid !== undefined) {
+        spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+      } else {
+        child.kill()
+      }
     }, timeoutMs)
 
     child.stdout.on('data', chunk => (said.stdout += String(chunk)))

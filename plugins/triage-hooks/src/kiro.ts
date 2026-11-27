@@ -5,6 +5,15 @@ const FILE = 'triage-gate.json'
 
 export const kiroHooksDir = (home: string) => join(home, '.kiro', 'hooks')
 
+/**
+ * Claude Code's plugin cache keeps one folder per version, so a hook registered there vanishes on the next update. Kiro
+ * blocks a tool on any non-zero exit, so a missing hook file would block every shell call.
+ */
+export const isVersionedCopy = (hookPath: string) => /[\\/]\.claude[\\/]plugins[\\/]cache[\\/]/.test(hookPath)
+
+export const VERSIONED_COPY_WARNING =
+  'Warning: this file is in the Claude Code plugin cache, which is replaced on every plugin update. If the file is gone, Kiro blocks every shell command. Run install-kiro from a clone of the repository instead, or run uninstall-kiro before updating.'
+
 /** Kiro's own hook file, so installing never edits another one; `shell` is the category every shell tool belongs to. */
 const hookFile = (hookPath: string) => ({
   version: 'v1',

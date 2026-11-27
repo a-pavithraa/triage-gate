@@ -7,7 +7,7 @@ import { expect, test } from 'bun:test'
 
 import { approvedIn } from '../src/approval'
 import { decide } from '../src/decide'
-import { installKiro, uninstallKiro } from '../src/kiro'
+import { installKiro, isVersionedCopy, uninstallKiro } from '../src/kiro'
 import { lines, repo, wideChange, widelyUsed } from './repo'
 
 const HOOK = resolve(import.meta.dir, '..', 'dist', 'triage-hook.mjs')
@@ -98,4 +98,10 @@ test('install-kiro writes one file and is idempotent; uninstall removes only it'
   expect(readdirSync(dir)).toEqual(['mine.json'])
   expect(existsSync(join(dir, 'triage-gate.json'))).toBe(false)
   expect(uninstallKiro(dir)).toBe('not there')
+})
+
+test('a hook path inside the versioned plugin cache is recognised, so install can warn', () => {
+  expect(isVersionedCopy('C:/Users/u/.claude/plugins/cache/triage-gate/triage-hooks/0.4.0/dist/triage-hook.mjs')).toBe(true)
+  expect(isVersionedCopy('/home/u/.claude/plugins/cache/triage-gate/triage-hooks/0.4.0/dist/triage-hook.mjs')).toBe(true)
+  expect(isVersionedCopy('D:/triage-gate/plugins/triage-hooks/dist/triage-hook.mjs')).toBe(false)
 })
