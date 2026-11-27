@@ -1,10 +1,18 @@
+import { homedir } from 'node:os'
+import { resolve } from 'node:path'
+
 import { approve, approvedIn } from './approval'
+import { codexHooksFile, installCodex, uninstallCodex } from './codex'
 import { decide } from './decide'
 import type { Payload } from './decide'
 
 const USAGE = `triage-hook: holds a risky git commit an agent is about to make.
   (no argument)  run as a PreToolUse hook: reads the payload on stdin
-  approve        let the held change through, run in the repository from your own terminal`
+  approve        let the held change through, run in the repository from your own terminal
+  install-codex  add this hook to Codex's hooks.json ($CODEX_HOME or ~/.codex)
+  uninstall-codex  remove it again`
+
+const thisFile = () => resolve(process.argv[1] ?? 'triage-hook.mjs').replace(/\\/g, '/')
 
 async function stdinText() {
   const chunks: Buffer[] = []
@@ -47,6 +55,17 @@ if (verb === undefined) {
   await hook()
 } else if (verb === 'approve') {
   await approveHere()
+} else if (verb === 'install-codex') {
+  const file = codexHooksFile(process.env, homedir())
+  const done = installCodex(file, thisFile())
+  process.stdout.write(
+    done === 'added'
+      ? `Added to ${file}. In Codex, run /hooks and trust it; Codex asks again after each update of this plugin.\n`
+      : `Already in ${file}.\n`,
+  )
+} else if (verb === 'uninstall-codex') {
+  const file = codexHooksFile(process.env, homedir())
+  process.stdout.write(uninstallCodex(file, thisFile()) === 'removed' ? `Removed from ${file}.\n` : `Not in ${file}.\n`)
 } else {
   process.stderr.write(`${USAGE}\n`)
   process.exitCode = 1

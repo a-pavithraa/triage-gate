@@ -2,7 +2,7 @@
 
 Holds a risky commit an agent is about to make until you approve it, with plain command hooks instead of the mod API. It scores the change exactly as [triage-gate](../triage-gate) does without a TypeSafe key: lines, files and areas changed, how many code files use the changed ones, build, config and schema paths, and sensitive paths (auth, secrets, `.env` ...).
 
-Use it where the mod can't run: a Claude Code build without mods. In Claude Code, install the mod or this plugin, not both, or every commit is judged twice.
+Use it where the mod can't run: a Claude Code build without mods, and Codex. In Claude Code, install the mod or this plugin, not both, or every commit is judged twice.
 
 ## What it does
 
@@ -28,6 +28,16 @@ Needs Node 20 or later and git.
 ```
 /plugin install triage-hooks --marketplace a-pavithraa/triage-gate
 ```
+
+### Codex
+
+Codex reads user hooks from `~/.codex/hooks.json` (or `$CODEX_HOME/hooks.json`). From a clone of this repository:
+
+```
+node plugins/triage-hooks/dist/triage-hook.mjs install-codex
+```
+
+It adds one `PreToolUse` entry on `Bash` and leaves the rest of the file alone. Then run `/hooks` in Codex and trust it; Codex asks again after each update. `uninstall-codex` removes the entry.
 
 ## Next to the mod
 

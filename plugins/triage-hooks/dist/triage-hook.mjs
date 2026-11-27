@@ -1,3 +1,7 @@
+// src/main.ts
+import { homedir } from "node:os";
+import { resolve } from "node:path";
+
 // src/approval.ts
 import { appendFile, mkdir, readFile as readFile2, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
@@ -236,6 +240,43 @@ async function approve(cwd) {
   await appendFile(join(await stateDir(cwd), "approved"), `${held.fingerprint}
 `);
   return { ok: true, reasons: held.reasons };
+}
+
+// src/codex.ts
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join as join2 } from "node:path";
+var codexHooksFile = (env, home) => join2(env.CODEX_HOME ?? join2(home, ".codex"), "hooks.json");
+var commandOf = (hookPath) => `node "${hookPath}"`;
+var ours = (hookPath) => ({
+  matcher: "^Bash$",
+  hooks: [{ type: "command", command: commandOf(hookPath), timeout: 30, statusMessage: "triage-gate: judging the commit" }]
+});
+var isOurs = (group, hookPath) => group.hooks.some((hook) => hook.command === commandOf(hookPath));
+var readHooks = (file) => existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+function writeHooks(file, content) {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify(content, null, 2)}
+`);
+}
+function installCodex(file, hookPath) {
+  const content = readHooks(file);
+  const groups = content.hooks?.PreToolUse ?? [];
+  if (groups.some((group) => isOurs(group, hookPath))) {
+    return "already there";
+  }
+  writeHooks(file, { ...content, hooks: { ...content.hooks, PreToolUse: [...groups, ours(hookPath)] } });
+  return "added";
+}
+function uninstallCodex(file, hookPath) {
+  const content = readHooks(file);
+  const groups = content.hooks?.PreToolUse ?? [];
+  const kept = groups.filter((group) => !isOurs(group, hookPath));
+  if (kept.length === groups.length) {
+    return "not there";
+  }
+  const { PreToolUse: _dropped, ...otherEvents } = content.hooks ?? {};
+  writeHooks(file, { ...content, hooks: kept.length === 0 ? otherEvents : { ...otherEvents, PreToolUse: kept } });
+  return "removed";
 }
 
 // ../triage-gate/hooks/shell.ts
@@ -603,7 +644,10 @@ async function decide(payload, approvedIn) {
 // src/main.ts
 var USAGE = `triage-hook: holds a risky git commit an agent is about to make.
   (no argument)  run as a PreToolUse hook: reads the payload on stdin
-  approve        let the held change through, run in the repository from your own terminal`;
+  approve        let the held change through, run in the repository from your own terminal
+  install-codex  add this hook to Codex's hooks.json ($CODEX_HOME or ~/.codex)
+  uninstall-codex  remove it again`;
+var thisFile = () => resolve(process.argv[1] ?? "triage-hook.mjs").replace(/\\/g, "/");
 async function stdinText() {
   const chunks = [];
   for await (const chunk of process.stdin)
@@ -638,6 +682,17 @@ if (verb === undefined) {
   await hook();
 } else if (verb === "approve") {
   await approveHere();
+} else if (verb === "install-codex") {
+  const file = codexHooksFile(process.env, homedir());
+  const done = installCodex(file, thisFile());
+  process.stdout.write(done === "added" ? `Added to ${file}. In Codex, run /hooks and trust it; Codex asks again after each update of this plugin.
+` : `Already in ${file}.
+`);
+} else if (verb === "uninstall-codex") {
+  const file = codexHooksFile(process.env, homedir());
+  process.stdout.write(uninstallCodex(file, thisFile()) === "removed" ? `Removed from ${file}.
+` : `Not in ${file}.
+`);
 } else {
   process.stderr.write(`${USAGE}
 `);
