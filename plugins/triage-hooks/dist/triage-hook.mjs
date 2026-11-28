@@ -777,13 +777,16 @@ ${listOf(findings)}`,
 
 // src/review.ts
 var REVIEW_TIMEOUT_MS = 600000;
+var DIFF_CHARS = 60000;
+var KIRO_PROGRESS = /^\[tool\] /;
 var isWindows = process.platform === "win32";
 var REVIEWERS = {
   codex: { name: "Codex", argv: ["codex", "exec", "review", "-"] },
   claude: {
     name: "Claude",
     argv: ["claude", "-p", "--allowedTools", "Read Grep Glob Bash(git diff:*) Bash(git status:*) Bash(git show:*) Bash(git log:*)"]
-  }
+  },
+  kiro: { name: "Kiro", argv: ["kiro-cli", "chat", "--no-interactive", "--trust-tools=fs_read,grep,glob"], cannotRunGit: true }
 };
 var onPath = (cli) => spawnSync(isWindows ? "where" : "which", [cli], { stdio: "ignore" }).status === 0;
 function reviewerOf(env, installed) {
@@ -791,7 +794,7 @@ function reviewerOf(env, installed) {
   if (asked !== undefined && REVIEWERS[asked] !== undefined) {
     return REVIEWERS[asked];
   }
-  return ["codex", "claude"].filter((cli) => installed(cli)).map((cli) => REVIEWERS[cli])[0];
+  return ["codex", "claude", "kiro"].map((key) => REVIEWERS[key]).find((one) => one !== undefined && installed(one.argv[0] ?? ""));
 }
 var nodeSpawn = (argv, input, cwd, timeoutMs) => new Promise((resolve) => {
   const child = spawnChild(isWindows ? "cmd.exe" : argv[0] ?? "", isWindows ? ["/d", "/c", ...argv] : argv.slice(1), { cwd });
@@ -817,24 +820,36 @@ var nodeSpawn = (argv, input, cwd, timeoutMs) => new Promise((resolve) => {
   });
   child.stdin.end(input);
 });
+async function diffFor(cwd) {
+  const diff = await nodeGit()(["diff", "HEAD"], { cwd }) ?? "";
+  const cut = diff.length > DIFF_CHARS ? `${diff.slice(0, DIFF_CHARS)}
+[diff cut at ${DIFF_CHARS} characters]` : diff;
+  return `
+
+You cannot run git, so here is the uncommitted diff against HEAD. Files git does not track yet are not in it: read those whole.
+${cut}`;
+}
 async function runReview(cwd, focus, reviewer, spawn) {
   const held = await lastHold(cwd);
   if (held?.blast === undefined) {
     return "Nothing is held in this repository. Ask the agent to commit again so the change is judged first.";
   }
   if (reviewer === undefined) {
-    return "No reviewer found. Install the Codex CLI or Claude Code, or set TRIAGE_REVIEWER=codex or TRIAGE_REVIEWER=claude.";
+    return "No reviewer found. Install the Codex CLI, Claude Code or Kiro CLI, or set TRIAGE_REVIEWER to codex, claude or kiro.";
   }
   const at = held.subject.cwd ?? cwd;
   const guide = (await nodeGit()(["show", "HEAD:REVIEW.md"], { cwd: at }))?.trim();
   const judged = { ...held, verdict: "hold", points: 0, jev: { status: "off" }, isPatchCut: false };
   const prompt = reviewPrompt(judged, focus, { asks: [], ...guide ? { guide: guide.slice(0, GUIDE_CHARS) } : {} });
-  const ran = await spawn(reviewer.argv, prompt, at, REVIEW_TIMEOUT_MS);
+  const diff = reviewer.cannotRunGit ? await diffFor(at) : "";
+  const ran = await spawn(reviewer.argv, `${prompt}${diff}`, at, REVIEW_TIMEOUT_MS);
   if (ran.isTimedOut || ran.code !== 0) {
     const why = ran.isTimedOut ? "timed out after 10 minutes" : `exited with ${ran.code ?? "no code"}: ${ran.stderr.trim().split(/\r?\n/).pop() ?? ""}`;
     return `The review did not run: ${reviewer.name} ${why}. This is not a clean review; tell the user.`;
   }
-  const { summary, findings } = parseReview(ran.stdout);
+  const said = ran.stdout.split(/\r?\n/).filter((line) => !KIRO_PROGRESS.test(line)).join(`
+`);
+  const { summary, findings } = parseReview(said);
   return findings.length === 0 ? `${reviewer.name} reviewed the change and found no issues.
 ${summary}`.trim() : `${summary}
 
@@ -845,7 +860,7 @@ ${fixPrompt(findings, reviewer.name)}`.trim();
 var USAGE = `triage-hook: holds a risky git commit an agent is about to make.
   (no argument)  run as a PreToolUse hook: reads the payload on stdin
   approve        let the held change through, run in the repository from your own terminal
-  review [focus] review the held change in a fresh codex or claude run (TRIAGE_REVIEWER picks one)
+  review [focus] review the held change in a fresh codex, claude or kiro-cli run (TRIAGE_REVIEWER picks one)
   install-codex  add this hook to Codex's hooks.json ($CODEX_HOME or ~/.codex)
   uninstall-codex  remove it again
   install-kiro   write ~/.kiro/hooks/triage-gate.json

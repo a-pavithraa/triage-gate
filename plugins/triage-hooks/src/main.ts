@@ -11,7 +11,7 @@ import { nodeSpawn, onPath, reviewerOf, runReview } from './review'
 const USAGE = `triage-hook: holds a risky git commit an agent is about to make.
   (no argument)  run as a PreToolUse hook: reads the payload on stdin
   approve        let the held change through, run in the repository from your own terminal
-  review [focus] review the held change in a fresh codex or claude run (TRIAGE_REVIEWER picks one)
+  review [focus] review the held change in a fresh codex, claude or kiro-cli run (TRIAGE_REVIEWER picks one)
   install-codex  add this hook to Codex's hooks.json ($CODEX_HOME or ~/.codex)
   uninstall-codex  remove it again
   install-kiro   write ~/.kiro/hooks/triage-gate.json
